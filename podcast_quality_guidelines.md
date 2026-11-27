@@ -45,6 +45,18 @@ or dialogue templates to copy into episodes:
   half the wait — under half a second." Hal: "And under heavier load?"
   The reply must follow what the paper tested, without guessing.
 
+## Ideas Over Figures
+- Plan 2-4 core ideas a listener could explain a week later without any number;
+  the episode exists to deliver those. Figures are evidence for an idea, never
+  the content itself.
+- Episode-wide number budget (~6 spoken figures). Setup parameters, run counts,
+  file sizes, version strings, thread counts, citation lists, and the hosts
+  re-deriving the paper's arithmetic are the usual offenders: describe what the
+  setup controls for, name models by short names, and state an arithmetic
+  discrepancy as a conclusion in one sentence.
+- Measured gate: scripts above `podcast.max_numbers_per_kword` (default 12) get
+  a targeted rewrite of their densest turns.
+
 ## Tone & Style
 - **Conference bar conversation**, not a lecture or news broadcast.
 - Honest critical analysis — not hype. If a paper oversells, say so.

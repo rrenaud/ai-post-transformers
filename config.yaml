@@ -110,6 +110,18 @@ podcast:
   tts_backend: auto  # 'elevenlabs', 'kokoro', 'piper', or 'auto' (try in order)
   max_words: 2200
   max_words_multi: 3200
+  # Digit tokens per 1000 spoken words before the number-pruning pass
+  # rewrites the densest turns (published episodes averaged ~32).
+  max_numbers_per_kword: 12
+  # End-of-episode comprehension quiz (quiz.py): spoken questions plus a
+  # gradeable ladder of questions saved as <episode>.quiz.json.
+  quiz:
+    enabled: true
+  # Interpreter that can import kokoro; runs kokoro_worker.py on CPU
+  # instead of the kokoro-tts Docker image.
+  kokoro_python: ~/projects/ai-post-transformers/.venv-tts/bin/python
+  # Intro sting; "" disables (the AI Post Transformers theme is theirs).
+  theme_intro: ""
   min_minutes: 12
   max_minutes: 17
   multi_paper_minutes: 22

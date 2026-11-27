@@ -257,15 +257,21 @@ def tts_segment(text, voice_id, output_path, config=None):
 def _tts_elevenlabs(text, voice_id, output_path):
     """Generate speech using ElevenLabs API."""
     key = get_api_key()
+    el = (_tts_config or {}).get("elevenlabs", {})
+    # ELEVENLABS_MODEL lets one episode use a different quality tier.
+    model = os.environ.get("ELEVENLABS_MODEL") or el.get("model",
+                                                         "eleven_multilingual_v2")
     resp = requests.post(
         f"{BASE_URL}/text-to-speech/{voice_id}",
+        params={"output_format": el.get("output_format", "mp3_44100_128")},
         headers={"xi-api-key": key, "Content-Type": "application/json"},
         json={
             "text": text,
-            "model_id": "eleven_multilingual_v2",
+            "model_id": model,
             "voice_settings": {"stability": 0.5, "similarity_boost": 0.75}
         },
-        stream=True
+        stream=True,
+        timeout=300,
     )
     if resp.status_code == 200:
         with open(output_path, "wb") as f:
@@ -389,13 +395,69 @@ def sweep_stale_podcast_tmp(max_age_hours=2, tmp_dir=None):
     return removed
 
 
+_KOKORO_WORKER = None
+
+
+def _kokoro_worker():
+    """Start (once) a kokoro_worker.py subprocess, or None if unconfigured.
+
+    podcast.kokoro_python (or $KOKORO_PYTHON) names an interpreter that
+    can import kokoro; the model then loads once for the whole episode.
+    """
+    global _KOKORO_WORKER
+    import subprocess
+    py = os.environ.get("KOKORO_PYTHON") or (
+        (_tts_config or {}).get("podcast", {}).get("kokoro_python"))
+    if not py:
+        return None
+    py = os.path.expanduser(py)
+    if _KOKORO_WORKER is None or _KOKORO_WORKER.poll() is not None:
+        worker = Path(__file__).parent / "kokoro_worker.py"
+        _KOKORO_WORKER = subprocess.Popen(
+            [py, "-I", str(worker)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, text=True, bufsize=1)
+        ready = _KOKORO_WORKER.stdout.readline()
+        if '"ready"' not in ready:
+            raise RuntimeError(f"Kokoro worker failed to start: {ready!r}")
+    return _KOKORO_WORKER
+
+
+def _kokoro_voice(voice_id):
+    # Ada Shannon -> American female; VERA -> British female; else male.
+    return {"HBQuDIqftrmAQQAHSWnF": "af_kore",
+            "21m00Tcm4TlvDq8ikWAM": "bf_emma"}.get(voice_id, "bm_george")
+
+
+def _tts_kokoro_local(worker, text, voice_id, output_path):
+    import subprocess
+    wav_path = str(Path(output_path).with_suffix(".wav"))
+    worker.stdin.write(json.dumps({"text": text,
+                                   "voice": _kokoro_voice(voice_id),
+                                   "wav": wav_path}) + "\n")
+    worker.stdin.flush()
+    reply = json.loads(worker.stdout.readline() or '{"ok": false}')
+    if not reply.get("ok"):
+        raise RuntimeError(f"Kokoro TTS failed: {reply.get('error')}")
+    conv = subprocess.run(
+        ["ffmpeg", "-y", "-i", wav_path, "-codec:a", "libmp3lame",
+         "-b:a", "64k", output_path], capture_output=True, timeout=120)
+    if conv.returncode != 0:
+        raise RuntimeError(f"ffmpeg conversion failed: {conv.stderr[:200]}")
+    os.remove(wav_path)
+    return output_path
+
+
 def _tts_kokoro(text, voice_id, output_path):
-    """Generate TTS using Kokoro via Docker.
+    """Generate TTS using Kokoro: a local worker if configured, else Docker.
 
     Kokoro runs in a Docker container with Python 3.12. This function writes
     a temporary Python script, executes it inside the container, and converts
     the resulting wav to mp3.
     """
+    worker = _kokoro_worker()
+    if worker is not None:
+        return _tts_kokoro_local(worker, text, voice_id, output_path)
+
     import subprocess
     import tempfile
     import uuid
@@ -1343,7 +1405,8 @@ Last lines so far (each line is prefixed with its speaker label):
 
 CLOSING REQUIREMENTS:
 - The host who normally closes the show (Hal) delivers the wrap-up: one
-  or two sentences with the single key takeaway, then a simple, warm
+  or two sentences with the single key takeaway (an idea, not a
+  figure), then a simple, warm
   farewell thanking the audience and the co-host. Use the SAME speaker
   label ("A" or "B") that Hal already has in the lines above — do not
   swap the voices.
@@ -1425,6 +1488,128 @@ _BENCHMARK_NARRATION_RULES = """BENCHMARK NARRATION — WRITE FOR THE EAR:
 - The listener should remember the finding and its limit without taking notes.
   Leave the full table in the paper; do not promise unprovided show notes.
 """
+
+
+# Benchmark rules govern result tables; this governs every other figure.
+# Published episodes averaged ~32 digit tokens per 1000 words (peak 62),
+# mostly setup trivia, spec sheets, model version strings, citation lists,
+# and spoken arithmetic audits -- numbers nobody remembers an hour later.
+_NUMBER_DISCIPLINE_RULES = """NUMBERS — SAY FEW, MAKE THEM STICK:
+- The listener should leave with the episode's core ideas, not a spreadsheet.
+  Every idea must be explainable without a number. A figure earns airtime only
+  if it is the hinge of a core idea, would change a practitioner's decision,
+  or is surprising enough that a listener would repeat it to a friend.
+- Stay within the episode bible's number_budget. Any other quantity is spoken
+  qualitatively ("a few runs", "a small board", "roughly the same size",
+  "most of the experts") or omitted. When in doubt, cut the number, keep the point.
+- Describe experimental setup by what it controls for, not its parameters:
+  "they repeated runs and let the board cool between them" — not run counts,
+  seconds, token lengths, flags, thread counts, or sampling rates.
+- Name systems and models by short, speakable names ("OLMoE", "a one-billion
+  dense Llama"), never full version strings, quantization codes, or file sizes
+  unless that exact detail is the point.
+- Never stack numbers: at most one figure per sentence and one or two per turn.
+  Never chain several citations or several models into one recited list;
+  pick the one that matters and say why.
+- If the paper's own numbers do not add up, say the conclusion once in plain
+  words ("their energy figure doesn't square with their own power and speed
+  readings") instead of performing the arithmetic aloud.
+- Prefer contrast, ratio, or human-scale framing ("about half", "one token in
+  three lost", "fills the whole board") over raw values. A raw value said once
+  should be one the listener can picture.
+"""
+
+# Digit runs, with joined identifiers (OLMoE-1B-7B-0924, Q4_K_M) as one token.
+_NUMERIC_TOKEN_RE = re.compile(r"[A-Za-z_\-]*\d[\w.,\-]*")
+
+
+def _numeric_density(script):
+    """Numeric tokens per 1000 spoken words (0.0 for an empty script)."""
+    text = " ".join(s.get("text", "") for s in script)
+    words = len(text.split())
+    if not words:
+        return 0.0
+    return 1000.0 * len(_NUMERIC_TOKEN_RE.findall(text)) / words
+
+
+def _segment_numbers(text):
+    return len(_NUMERIC_TOKEN_RE.findall(text))
+
+
+def _prune_numbers(backend, model, script, bible_text, max_density):
+    """Rewrite the most number-dense turns until density <= max_density.
+
+    Only turns containing figures are sent, indexed, and only their text is
+    replaced, so speakers, order, interrupt flags, and segment count are
+    untouched -- a truncated reply cannot drop the rest of the episode.
+    Returns the (possibly) revised script.
+    """
+    before = _numeric_density(script)
+    if before <= max_density:
+        return script
+    ranked = sorted(
+        (i for i, s in enumerate(script) if _segment_numbers(s.get("text", ""))),
+        key=lambda i: -_segment_numbers(script[i]["text"]))
+    # Rewrite the densest turns that, together, hold most of the excess.
+    total_words = sum(len(s.get("text", "").split()) for s in script)
+    excess = (before - max_density) * total_words / 1000.0
+    chosen, removed_est = [], 0.0
+    for i in ranked:
+        chosen.append(i)
+        removed_est += _segment_numbers(script[i]["text"]) * 0.6
+        if removed_est >= excess * 1.3:
+            break
+    chosen.sort()
+    turns = "\n".join(f'{i}. {script[i]["speaker"]}: {script[i]["text"]}'
+                      for i in chosen)
+    prompt = f"""You are editing a two-host podcast script for the ear. The turns
+below say too many numbers; listeners forget them and lose the idea.
+
+{_NUMBER_DISCIPLINE_RULES}
+
+Rewrite EACH turn so it keeps its point, its speaker's voice, any question it asks,
+and every caveat that changes a conclusion, but drops numbers outside the episode
+bible's number_budget. Do not add facts. Do not shorten a turn by more than
+about a third. Keep the turn's first and last sentence roughly in place so the
+neighbouring turns still connect.
+
+EPISODE BIBLE (core_insights and number_budget are the authority):
+{bible_text}
+
+Output ONLY a JSON object mapping each turn index (as a string) to its new text:
+{{"12": "...", "17": "..."}}
+
+TURNS:
+{turns}"""
+    try:
+        raw = llm_call(backend, model, prompt, temperature=0.3, max_tokens=12000)
+    except Exception as e:
+        print(f"[Podcast]   Number pruning failed ({e}); keeping script",
+              file=sys.stderr)
+        return script
+    if not isinstance(raw, dict):
+        print("[Podcast]   Number pruning returned no mapping; keeping script",
+              file=sys.stderr)
+        return script
+    revised = [dict(s) for s in script]
+    for key, new_text in raw.items():
+        try:
+            i = int(key)
+        except (TypeError, ValueError):
+            continue
+        if i not in chosen or not isinstance(new_text, str):
+            continue
+        old = revised[i]["text"]
+        new_text = new_text.strip()
+        # Reject collapsed or truncated rewrites of a single turn.
+        if (len(new_text.split()) < 0.5 * len(old.split())
+                or not new_text.endswith(_TERMINAL_PUNCT)):
+            continue
+        revised[i]["text"] = new_text
+    after = _numeric_density(revised)
+    print(f"[Podcast]   Number pruning: {before:.1f} -> {after:.1f} "
+          f"numbers/1k words over {len(chosen)} turns", file=sys.stderr)
+    return revised if after < before else script
 
 
 def _limit_interrupts(script, limit):
@@ -1519,6 +1704,10 @@ def generate_podcast_script(text, config, covered_topics=None, opening_reason=No
     paper_authors = topic_info.get("authors", [])
     paper_title = topic_info.get("title", "")
     paper_institutions = topic_info.get("institutions", [])
+    # An operator goal frames the whole episode; with several sources it,
+    # not the first PDF's title, is what the episode is about.
+    goal = (podcast_config.get("goal") or "").strip()
+    num_papers = int(podcast_config.get("num_papers", 1) or 1)
     shared_authors = []
     if paper_authors:
         conn_auth = get_connection()
@@ -1747,7 +1936,8 @@ and callbacks to previous episodes where appropriate."""
     host_block += f"""
 CITATION REQUIREMENTS:
 At the FIRST mention of a paper, give its title, first author, institution/lab,
-and year when known. Later references use a short, unambiguous name. Explain
+and year when known. "Known" means stated in the source text or a well-known
+fact; if a paper lists no affiliation, omit the institution rather than guess. Later references use a short, unambiguous name. Explain
 why the work matters here; never invent missing attribution details.
 
 STYLE:
@@ -1855,6 +2045,8 @@ Do NOT pad. If you've covered the material, stop. Shorter is better than repetit
 
 {_BENCHMARK_NARRATION_RULES}
 
+{_NUMBER_DISCIPLINE_RULES}
+
 IMPORTANT — SEAMLESS TRANSITIONS: This is ONE continuous conversation. Do NOT include
 any "welcome back", "in this segment", "moving on to part two", or any language that
 suggests a break or section change. The listener hears this as one unbroken audio stream.
@@ -1923,6 +2115,7 @@ The listener hears all parts in order as one continuous conversation.
 
 {bible_structure}
 
+{f"EPISODE FOCUS (the operator's framing; core_insights and the opening must serve it):{chr(10)}{goal}{chr(10)}" if goal else ""}
 Key topics: {topic_list}
 Critical questions to address: {questions_text[:1000]}
 Additional references: {extra_refs_text[:1000]}
@@ -1931,6 +2124,8 @@ Additional references: {extra_refs_text[:1000]}
 
 {_BENCHMARK_NARRATION_RULES}
 
+{_NUMBER_DISCIPLINE_RULES}
+
 Plan a small set of benchmark takeaways, usually one to three per paper, selected
 for the episode's argument rather than table order. Include a material counterexample
 or regression if present. Assign each takeaway to one part so later parts do not
@@ -1938,10 +2133,24 @@ repeat the scores. Keep exact evidence in the plan for verification; the spoken
 version should carry the meaning. If the source has no benchmarks, use an empty
 benchmark_takeaways array. Do not invent results to fill it.
 
+Plan the ideas before the evidence. core_insights are what the episode is FOR:
+mechanisms, surprises, design lessons, and the boundary of each claim, phrased so
+they survive without any figure. number_budget lists every figure the hosts may
+say aloud; every other quantity (setup parameters, model sizes, file sizes, run
+counts, secondary results, derived arithmetic) is spoken qualitatively or left
+in the paper. Exact values stay in source_evidence for verification only.
+
 Output as JSON:
 {{
   "paper_citation": "Title, first author et al., institution(s), year when known — say ONLY in Part 1. NEVER list all authors.",
   "core_research_question": "One sentence — state ONLY in Part 1",
+  "core_insights": [
+    {{"idea": "2-4 ideas a listener should still be able to explain a week later, each stated WITHOUT numbers", "explain_in_part": 1,
+      "intuition": "the concrete picture, example, or causal chain that makes it stick"}}
+  ],
+  "number_budget": [
+    {{"figure": "at most ~6 figures for the WHOLE episode, as they will be spoken", "serves_idea": "which core insight it anchors", "part": 2}}
+  ],
   "key_definitions": [
     {{"term": "...", "define_in_part": 1, "brief": "..."}}
   ],
@@ -2005,17 +2214,7 @@ ANTI-REPETITION RULES (STRICT — VIOLATION = FAILURE):
     with open(paper_file, 'w', errors="replace") as f:
         f.write(text)
 
-    p1 = f"""Generate PART 1 of {num_parts} of a podcast conversation.
-
-{host_block}
-
-EPISODE BIBLE (follow this allocation strictly):
-{bible_text}
-
-PART 1 COVERS — INTRO AND BACKGROUND FOUNDATIONS:
-1. INTRO: Speaker A delivers this intro VERBATIM as the FIRST line:
-   "{intro}"
-   Then Hal introduces today's material with these REQUIRED details:
+    single_intro = f"""   Then Hal introduces today's material with these REQUIRED details:
    - Title: {paper_title}
    - Authors: {', '.join(paper_authors)}
    - Institution(s): {', '.join(paper_institutions) if paper_institutions else '(not specified)'}
@@ -2030,9 +2229,33 @@ PART 1 COVERS — INTRO AND BACKGROUND FOUNDATIONS:
    what fascinated me / what struck me / what grabbed me / what stood out",
    "the theoretical grounding", "the mathematical framework", or any stock
    "here's why I like this one" endorsement. Every episode using that beat sounds
-   identical. The hook must come from the concrete paper — a surprising number, a
+   identical. The hook must come from the concrete paper — a surprising finding, a
    bold claim, a real tension — not a reusable phrase about how much a host likes it.
-   This is the ONLY time authors and full title should be stated.
+"""
+    multi_intro = f"""   Then Hal opens on the EPISODE FOCUS below, not on any single paper. Use
+   the focus's concrete hook (an announcement, a tension, a question) in the
+   hosts' own words, then name the source works that will answer it: for each,
+   its short title, first author and colleagues, lab or institution ONLY if the
+   source text states it, and year. Never call one of them "today's paper".
+   EPISODE FOCUS:
+   {goal}
+   Facts in the focus are the only facts allowed about things that have no
+   source paper; do not embellish them.
+"""
+    intro_details = (multi_intro if (goal and num_papers > 1)
+                     else single_intro)
+
+    p1 = f"""Generate PART 1 of {num_parts} of a podcast conversation.
+
+{host_block}
+
+EPISODE BIBLE (follow this allocation strictly):
+{bible_text}
+
+PART 1 COVERS — INTRO AND BACKGROUND FOUNDATIONS:
+1. INTRO: Speaker A delivers this intro VERBATIM as the FIRST line:
+   "{intro}"
+{intro_details}   This is the ONLY time authors and full title should be stated.
 {intro_joke_text}
 
 2. FOUNDATIONAL BACKGROUND: The key topics are: {topic_list}.
@@ -2331,12 +2554,18 @@ RULES:
    necessary attribution and every qualification that changes the conclusion.
 10. Rewrite forced cut-ins and staged arguments as ordinary exchanges. Removing
     an interrupt flag alone does not fix repetitive "wait, wait" dialogue.
+11. CUT NUMBERS outside the bible's number_budget: setup parameters, spec sheets,
+    version strings, citation lists, secondary results, and spoken arithmetic.
+    Replace each with the qualitative point it supported. Make sure every
+    core_insight is actually explained in plain words somewhere.
 
 {_DIALOGUE_QUALITY_RULES}
 
 {dynamics_text}
 
 {_BENCHMARK_NARRATION_RULES}
+
+{_NUMBER_DISCIPLINE_RULES}
 
 EPISODE BIBLE (evidence for checking existing claims, not a list to read aloud):
 {bible_text}
@@ -2381,6 +2610,14 @@ FULL TRANSCRIPT:
             print("[Podcast]   Editorial pass returned invalid result, using original", file=sys.stderr)
     except Exception as e:
         print(f"[Podcast]   Editorial pass failed ({e}), using original script", file=sys.stderr)
+
+    # NUMBER BUDGET: the editor routinely leaves spec-sheet figures in place;
+    # measure and send only the densest turns back for a targeted rewrite.
+    max_density = float(podcast_config.get("max_numbers_per_kword", 12))
+    all_scripts = _prune_numbers(backend, model, all_scripts, bible_text,
+                                 max_density)
+    print(f"[Podcast]   Numeric density: {_numeric_density(all_scripts):.1f}"
+          f"/1k words (budget {max_density:g})", file=sys.stderr)
 
     script = all_scripts
 
@@ -2494,35 +2731,69 @@ def create_podcast(text, config, covered_topics=None, opening_reason=None):
         covered_topics: Set of previously covered topics
         opening_reason: Opening phrase to use (e.g., "This really caught my attention")
 
-    Returns (tmpdir, list_file, segment_files, sources, topic_names, opening_reason_used).
+    Returns (tmpdir, list_file, segment_files, sources, topic_names,
+    script, opening_reason_used, quiz); quiz is None unless
+    podcast.quiz.enabled and generation succeeded.
     """
-    import subprocess
-    import tempfile
-
     podcast_config = config.get("podcast", {})
-    el_config = config.get("elevenlabs", {})
-
-    voice_a = el_config.get("voice_a", "oTOJ3soGzir2ldiaDSNs")  # Host A
-    voice_b = el_config.get("voice_b", "HBQuDIqftrmAQQAHSWnF")  # Host B
-
-    # Also check nested voices config
-    voices = el_config.get("voices", {})
-    if voices:
-        host = voices.get("host", {})
-        guest = voices.get("guest", {})
-        if host.get("voice_id"):
-            voice_a = host["voice_id"]
-        if guest.get("voice_id"):
-            voice_b = guest["voice_id"]
 
     print("[Podcast] Generating conversation script...", file=sys.stderr)
     script, sources, topic_names, opening_reason_used = generate_podcast_script(
         text, config, covered_topics, opening_reason=opening_reason
     )
 
-    # Count interrupts
+    quiz = None
+    if podcast_config.get("quiz", {}).get("enabled", False):
+        from quiz import generate_quiz
+        print("[Podcast] Generating comprehension quiz...", file=sys.stderr)
+        quiz, script = generate_quiz(
+            get_llm_backend(config), podcast_config.get("llm_model", "sonnet"),
+            script, text)
+
+    tmpdir, list_file, segment_files = synthesize_script(script, config)
+    return (tmpdir, list_file, segment_files, sources, topic_names, script,
+            opening_reason_used, quiz)
+
+
+def _voices(config):
+    el_config = config.get("elevenlabs", {})
+    voice_a = el_config.get("voice_a", "oTOJ3soGzir2ldiaDSNs")  # Host A
+    voice_b = el_config.get("voice_b", "HBQuDIqftrmAQQAHSWnF")  # Host B
+    voices = el_config.get("voices", {})
+    if voices.get("host", {}).get("voice_id"):
+        voice_a = voices["host"]["voice_id"]
+    if voices.get("guest", {}).get("voice_id"):
+        voice_b = voices["guest"]["voice_id"]
+    return voice_a, voice_b
+
+
+def _pad_silence(path, seconds):
+    """Append seconds of silence to an mp3 in place (SRT stays aligned)."""
+    import subprocess
+    padded = path + ".pad.mp3"
+    result = subprocess.run(
+        ["ffmpeg", "-y", "-i", path, "-af", f"apad=pad_dur={float(seconds)}",
+         "-c:a", "libmp3lame", "-q:a", "2", padded],
+        capture_output=True, text=True)
+    if result.returncode != 0:
+        raise RuntimeError(f"ffmpeg pad failed: {result.stderr[:200]}")
+    os.replace(padded, path)
+
+
+def synthesize_script(script, config):
+    """TTS every segment and build the ffmpeg concat list.
+
+    Returns (tmpdir, list_file, segment_files); segment_files align 1:1
+    with script for generate_srt.
+    """
+    import subprocess
+    import tempfile
+
+    podcast_config = config.get("podcast", {})
+    voice_a, voice_b = _voices(config)
+
     interrupt_segs = sum(1 for s in script if s.get("interrupt"))
-    print(f"[Podcast] Script has {len(script)} segments, {len(sources)} sources, "
+    print(f"[Podcast] Synthesizing {len(script)} segments, "
           f"{interrupt_segs} interrupts", file=sys.stderr)
 
     # Generate TTS for each segment.
@@ -2561,7 +2832,11 @@ def create_podcast(text, config, covered_topics=None, opening_reason=None):
     )
 
     # Append theme song if it exists (from podcast-theme directory)
-    theme_intro = Path(__file__).parent / "podcast-theme" / "theme-intro.mp3"
+    # podcast.theme_intro: path to an intro sting, or "" for none.
+    theme_cfg = podcast_config.get(
+        "theme_intro", str(Path(__file__).parent / "podcast-theme" /
+                           "theme-intro.mp3"))
+    theme_intro = Path(theme_cfg) if theme_cfg else Path("/nonexistent")
     theme_intro_file = None
 
     if theme_intro.exists():
@@ -2590,7 +2865,9 @@ def create_podcast(text, config, covered_topics=None, opening_reason=None):
         seg_path = os.path.join(tmpdir, f"seg_{i:03d}.mp3")
         print(f"[Podcast] TTS segment {i+1}/{len(script)} ({seg['speaker']})"
               f"{'[INT]' if seg.get('interrupt') else ''}...", file=sys.stderr)
-        tts_segment(seg["text"], voice, seg_path)
+        tts_segment(seg["text"], voice, seg_path, config)
+        if seg.get("pause_after"):
+            _pad_silence(seg_path, seg["pause_after"])
         segment_files.append(seg_path)
         time.sleep(0.3)  # Rate limit courtesy
 
@@ -2648,7 +2925,7 @@ def create_podcast(text, config, covered_topics=None, opening_reason=None):
         for sf in final_segment_files:
             f.write(f"file '{sf}'\n")
 
-    return tmpdir, list_file, segment_files, sources, topic_names, script, opening_reason_used
+    return tmpdir, list_file, segment_files
 
 
 def _get_segment_duration(filepath):

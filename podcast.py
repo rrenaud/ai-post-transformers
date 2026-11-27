@@ -558,7 +558,7 @@ def generate_podcast(config, arxiv_id=None):
     print(f"[Podcast] Opening reason: {opening_reason}", file=sys.stderr)
 
     # Create podcast via ElevenLabs TTS (multi-pass pipeline)
-    tmpdir, list_file, segments, sources, topic_names, script, opening_reason_used = create_podcast(
+    tmpdir, list_file, segments, sources, topic_names, script, opening_reason_used, quiz = create_podcast(
         text, config, covered_topics, opening_reason=opening_reason
     )
     try:
@@ -573,6 +573,10 @@ def generate_podcast(config, arxiv_id=None):
         transcript_file = audio_file.with_suffix(".txt")
         srt_file = audio_file.with_suffix(".srt")
         save_transcript(script, str(transcript_file), host_names)
+        if quiz:
+            quiz_file = audio_file.with_suffix(".quiz.json")
+            quiz_file.write_text(json.dumps(quiz, indent=1))
+            print(f"[Podcast] Quiz: {quiz_file}", file=sys.stderr)
         generate_srt(script, segments, str(srt_file), host_names=host_names)
 
         # Save script JSON for future use
@@ -891,6 +895,10 @@ def generate_podcast_from_urls(urls, config, goal=None, description_guidance=Non
         config = {**config, "podcast": {**config.get("podcast", {}),
                                          "instructions": instructions}}
 
+    config = {**config, "podcast": {**config.get("podcast", {}),
+                                     "goal": goal or "",
+                                     "num_papers": num_papers}}
+
     print(f"[Podcast] Generating podcast from {num_papers} paper(s) "
           f"({len(source_text)} chars total)", file=sys.stderr)
 
@@ -914,7 +922,7 @@ def generate_podcast_from_urls(urls, config, goal=None, description_guidance=Non
     print(f"[Podcast] Opening reason: {opening_reason}", file=sys.stderr)
 
     # Create podcast via ElevenLabs (multi-pass pipeline)
-    tmpdir, list_file, segments, sources, topic_names, script, opening_reason_used = create_podcast(
+    tmpdir, list_file, segments, sources, topic_names, script, opening_reason_used, quiz = create_podcast(
         source_text, config, covered_topics, opening_reason=opening_reason
     )
     try:
@@ -943,6 +951,10 @@ def generate_podcast_from_urls(urls, config, goal=None, description_guidance=Non
         transcript_file = audio_file.with_suffix(".txt")
         srt_file = audio_file.with_suffix(".srt")
         save_transcript(script, str(transcript_file), host_names)
+        if quiz:
+            quiz_file = audio_file.with_suffix(".quiz.json")
+            quiz_file.write_text(json.dumps(quiz, indent=1))
+            print(f"[Podcast] Quiz: {quiz_file}", file=sys.stderr)
         generate_srt(script, segments, str(srt_file), host_names=host_names)
 
         # Save script JSON
