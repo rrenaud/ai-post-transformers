@@ -3,8 +3,11 @@
 
 The station is a plain directory (a GitHub Pages repo) holding
 station.yaml and episodes/<slug>/{episode.json, audio.mp3, ...}.
+Optional `channels:` in station.yaml define themed sub-feeds at
+<base_url><name>/feed.xml holding the episodes tagged with any of the
+channel's tags; they reuse the station's episode pages and audio.
 
-  station.py add STATION_DIR DRAFT_DIR --slug SLUG [--date YYYY-MM-DD]
+  station.py add STATION_DIR DRAFT_DIR --slug SLUG [--date ISO] [--tag T]
   station.py build STATION_DIR
 
 `add` copies a finished draft in (episode.mp3/.srt/.txt/.quiz.json and
@@ -31,7 +34,15 @@ from quiz import ANSWER_SLOT, LEVELS, grading_prompt
 def load_station(root):
     cfg = yaml.safe_load((root / "station.yaml").read_text())
     cfg["base_url"] = cfg["base_url"].rstrip("/") + "/"
+    cfg["episodes_url"] = cfg["base_url"]  # channels keep the station's
     return cfg
+
+
+def channel_config(cfg, name):
+    """Station config for a channel: own title/feed/cover, shared episodes."""
+    ch = cfg["channels"][name]
+    return dict(cfg, **{k: v for k, v in ch.items() if k != "tags"},
+                base_url=f'{cfg["base_url"]}{name}/', tags=set(ch["tags"]))
 
 
 def load_episodes(root):
@@ -49,7 +60,7 @@ def _hms(seconds):
 
 
 def _ep_url(cfg, ep, name=""):
-    return f'{cfg["base_url"]}episodes/{ep["slug"]}/{name}'
+    return f'{cfg["episodes_url"]}episodes/{ep["slug"]}/{name}'
 
 
 def show_notes(cfg, ep):
@@ -80,7 +91,7 @@ def render_feed(cfg, eps):
         date = date.replace(tzinfo=date.tzinfo or timezone.utc)
         items.append(f"""  <item>
     <title>{escape(ep["title"])}</title>
-    <guid isPermaLink="false">{escape(cfg["base_url"])}{escape(ep["slug"])}</guid>
+    <guid isPermaLink="false">{escape(cfg["episodes_url"])}{escape(ep["slug"])}</guid>
     <link>{escape(_ep_url(cfg, ep))}</link>
     <pubDate>{format_datetime(date)}</pubDate>
     <description><![CDATA[{notes_html}]]></description>
@@ -131,7 +142,7 @@ def render_cover(cfg, path):
     # A ladder motif: three rising steps (foundation -> core -> stretch).
     for i, shade in enumerate([(52, 120, 246), (89, 154, 255), (147, 192, 255)]):
         x0 = 170 + i * 240
-        d.rectangle([x0, 820 - i * 150, x0 + 210, 980], fill=shade)
+        d.rectangle([x0, 820 - i * 100, x0 + 210, 980], fill=shade)
     words = cfg["title"].split()
     d.text((170, 230), " ".join(words[:2]), font=font(150), fill=(240, 243, 248))
     if len(words) > 2:
@@ -301,16 +312,21 @@ or check yourself against the key points.</p>
     return _page(ep["title"], body, ep["summary"][:200])
 
 
-def render_index(cfg, eps):
+def render_index(cfg, eps, channels=()):
     feed = cfg["base_url"] + "feed.xml"
-    items = "".join(f"""<div class="card ep"><h3><a href="episodes/{e["slug"]}/">{html.escape(e["title"])}</a></h3>
+    up = "" if cfg["base_url"] == cfg["episodes_url"] else "../"
+    items = "".join(f"""<div class="card ep"><h3><a href="{up}episodes/{e["slug"]}/">{html.escape(e["title"])}</a></h3>
 <div class="muted">{e["date"][:10]} &middot; {round(e["duration"] / 60)} min{" &middot; quiz" if e.get("quiz") else ""}</div>
-<audio controls preload="none" src="episodes/{e["slug"]}/audio.mp3"></audio></div>""" for e in eps)
-    body = f"""<h1>{html.escape(cfg["title"])}</h1>
+<audio controls preload="none" src="{up}episodes/{e["slug"]}/audio.mp3"></audio></div>""" for e in eps)
+    chans = "".join(f'<li><a href="{n}/">{html.escape(c["title"])}</a>: '
+                    f'{html.escape(c.get("tagline", ""))}</li>' for n, c in channels)
+    body = (f'<p><a href="../">&larr; {html.escape(cfg["station_title"])}</a></p>'
+            if up else "") + f"""<h1>{html.escape(cfg["title"])}</h1>
 <p>{html.escape(cfg["description"])}</p>
 <div class="card"><b>Subscribe.</b> In Podcast Addict: <i>+</i> &rarr; <i>RSS feed</i>,
 then paste <code>{html.escape(feed)}</code>
 <div class="row"><button onclick="navigator.clipboard.writeText('{feed}');this.textContent='Copied'">Copy feed URL</button></div></div>
+{f"<h2>Channels</h2><ul>{chans}</ul>" if chans else ""}
 <h2>Episodes</h2>{items or '<p class="muted">No episodes yet.</p>'}"""
     return _page(cfg["title"], body, cfg["description"])
 
@@ -323,14 +339,26 @@ def build(root):
         ep["quiz"] = json.loads(qf.read_text()) if qf.exists() else None
         (ep["dir"] / "index.html").write_text(render_episode_page(cfg, ep))
     (root / "feed.xml").write_text(render_feed(cfg, eps))
-    (root / "index.html").write_text(render_index(cfg, eps))
+    channels = list(cfg.get("channels", {}).items())
+    (root / "index.html").write_text(render_index(cfg, eps, channels))
     (root / ".nojekyll").write_text("")
     if not (root / "cover.png").exists():
         render_cover(cfg, root / "cover.png")
+    for name, _ in channels:
+        ch = channel_config(dict(cfg, station_title=cfg["title"]), name)
+        ch_eps = [e for e in eps if ch["tags"] & set(e.get("tags", []))]
+        out = root / name
+        out.mkdir(exist_ok=True)
+        (out / "feed.xml").write_text(render_feed(ch, ch_eps))
+        (out / "index.html").write_text(render_index(ch, ch_eps))
+        if not (out / "cover.png").exists():
+            render_cover(ch, out / "cover.png")
+        print(f"[Station] channel {name}: {len(ch_eps)} episode(s)",
+              file=sys.stderr)
     print(f"[Station] built {len(eps)} episode(s) -> {root}", file=sys.stderr)
 
 
-def add(root, draft, slug, date=None, sources=()):
+def add(root, draft, slug, date=None, sources=(), tags=()):
     meta = json.loads((draft / "episode.meta.json").read_text())
     dest = root / "episodes" / slug
     dest.mkdir(parents=True, exist_ok=True)
@@ -342,7 +370,7 @@ def add(root, draft, slug, date=None, sources=()):
               "date": date or datetime.now().date().isoformat(),
               "duration": meta["duration"],
               "bytes": (dest / "audio.mp3").stat().st_size,
-              "sources": list(sources)}
+              "sources": list(sources), "tags": list(tags)}
     (dest / "episode.json").write_text(json.dumps(record, indent=1))
     build(root)
 
@@ -354,7 +382,9 @@ def main():
     a.add_argument("station", type=Path)
     a.add_argument("draft", type=Path)
     a.add_argument("--slug", required=True)
-    a.add_argument("--date")
+    a.add_argument("--date", help="YYYY-MM-DD or full ISO timestamp")
+    a.add_argument("--tag", action="append", default=[],
+                   help="channel tag (repeatable); see channels in station.yaml")
     a.add_argument("--sources-file", type=Path,
                    help="one source URL per line, listed in the show notes")
     b = sub.add_parser("build")
@@ -363,7 +393,7 @@ def main():
     if args.cmd == "add":
         sources = ([u.strip() for u in args.sources_file.read_text().splitlines()
                     if u.strip()] if args.sources_file else [])
-        add(args.station, args.draft, args.slug, args.date, sources)
+        add(args.station, args.draft, args.slug, args.date, sources, args.tag)
     else:
         build(args.station)
 

@@ -88,3 +88,31 @@ def test_station_build_feed_and_quiz_page(tmp_path):
     page = (ep / "index.html").read_text()
     assert 'id="quiz-data"' in page and qz.ANSWER_SLOT in page
     assert (root / "cover.png").exists()
+
+
+def test_channel_feed_reuses_station_episodes(tmp_path):
+    root = tmp_path / "st"
+    root.mkdir()
+    (root / "station.yaml").write_text(
+        "title: Paper Trail\ndescription: d\nauthor: me\n"
+        "base_url: https://example.github.io/podcast\n"
+        "channels:\n  calib:\n    title: Calib\n    description: c\n"
+        "    tags: [calibration]\n")
+    for slug, tags in (("a", ["calibration"]), ("b", [])):
+        ep = root / "episodes" / slug
+        ep.mkdir(parents=True)
+        (ep / "audio.mp3").write_bytes(b"\0")
+        (ep / "episode.json").write_text(json.dumps({
+            "slug": slug, "title": slug, "summary": "S.", "tags": tags,
+            "date": "2026-11-27T13:01:00-08:00", "duration": 60, "bytes": 1}))
+    station.build(root)
+    ch = ET.parse(root / "calib" / "feed.xml").getroot().find("channel")
+    assert ch.find("title").text == "Calib"
+    items = ch.findall("item")
+    assert [i.find("title").text for i in items] == ["a"]
+    assert items[0].find("enclosure").attrib["url"] == \
+        "https://example.github.io/podcast/episodes/a/audio.mp3"
+    main = ET.parse(root / "feed.xml").getroot().findall("channel/item")
+    assert len(main) == 2
+    assert 'href="../episodes/a/"' in (root / "calib" / "index.html").read_text()
+    assert 'href="calib/"' in (root / "index.html").read_text()
