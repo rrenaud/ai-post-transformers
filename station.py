@@ -194,6 +194,10 @@ color:var(--muted)}
 .check label{display:flex;gap:8px;align-items:flex-start;margin:6px 0}
 .score{font-weight:600;margin-top:8px}
 .hidden{display:none}
+.choice{display:block;width:100%;text-align:left;margin:6px 0;padding:10px 12px}
+.choice.right{border-color:var(--good);color:var(--good);font-weight:600}
+.choice.wrong{border-color:var(--bad);color:var(--bad)}
+.mcfb{margin-top:8px}
 .ep h3{margin:.1em 0 .2em;font-size:1.15rem}
 """
 
@@ -208,17 +212,20 @@ QUIZ.ideas.forEach((idea, i) => {
   card.innerHTML = `<div class="idea">${i+1}. ${esc(idea.idea)}</div>
     <div class="levels">${LEVELS.map(l=>`<span class="level" data-l="${l}">${LABEL[l]}</span>`).join('')}</div>
     <div class="q"></div>
+    <div class="mc"></div>
+    <div class="open">
     <textarea placeholder="Your answer, in your own words"></textarea>
     <div class="row">
       <button class="primary" data-a="claude">Grade with Claude</button>
       <button data-a="chatgpt">Grade with ChatGPT</button>
       <button data-a="copy">Copy grading prompt</button>
       <button data-a="self">Check myself</button>
-      <button data-a="hint">Hint</button>
+    </div>
     </div>
     <div class="row">
       <button data-a="down">&larr; Easier question</button>
       <button data-a="up">Harder question &rarr;</button>
+      <button data-a="hint">Hint</button>
     </div>
     <div class="hintbox muted hidden"></div>
     <div class="check hidden"></div>`;
@@ -232,12 +239,27 @@ QUIZ.ideas.forEach((idea, i) => {
     card.querySelector('[data-a=up]').disabled = level === 'stretch';
     ta.value = ''; card.querySelector('.check').classList.add('hidden');
     card.querySelector('.hintbox').classList.add('hidden');
+    const x = q(), mc = card.querySelector('.mc');
+    card.querySelector('.open').classList.toggle('hidden', !!x.choices);
+    mc.innerHTML = x.choices ? x.choices.map((c, k) =>
+      `<button class="choice" data-c="${k}">${'ABCDE'[k]}. ${esc(c)}</button>`).join('') +
+      '<div class="mcfb"></div>' : '';
+  }
+  function choose(btn) {
+    const x = q(), k = +btn.dataset.c, right = k === x.answer;
+    btn.classList.add(right ? 'right' : 'wrong');
+    if (right) card.querySelectorAll('.choice').forEach(b => b.disabled = b !== btn);
+    const fb = ((x.choice_feedback || [])[k] || '').replace(/^(correct|incorrect|right|wrong|not quite)\b[.:!]?\s*/i, '');
+    card.querySelector('.mcfb').innerHTML = `<b>${right ? 'Right.' : 'Not quite.'}</b> ${esc(fb)} ` +
+      (right ? (level === 'stretch' ? '' : '<span class="muted">Now try the harder question.</span>')
+             : '<span class="muted">Try another option, or tap Hint.</span>');
   }
   function prompt() {
     const a = ta.value.trim() || '(no answer yet: ask me this question, then grade my reply)';
     return QUIZ.prompts[i][level].split(QUIZ.slot).join(a);
   }
   card.addEventListener('click', ev => {
+    const c = ev.target.closest('[data-c]'); if (c) return choose(c);
     const a = ev.target.dataset && ev.target.dataset.a; if (!a) return;
     if (a === 'down' || a === 'up') {
       level = LEVELS[LEVELS.indexOf(level) + (a === 'up' ? 1 : -1)]; show();
@@ -303,7 +325,8 @@ def render_episode_page(cfg, ep):
         body += f"""
 <h2 id="quiz">Comprehension quiz</h2>
 <p class="muted">Each idea has three questions: easier, core, and harder.
-Answer in your own words, then grade with an AI tutor that has the answer key
+Easier questions are multiple choice and check instantly. For the others,
+answer in your own words, then grade with an AI tutor that has the answer key
 (it adapts: an easier question if you miss, a harder one if you nail it),
 or check yourself against the key points.</p>
 <div id="quiz-root"></div>
