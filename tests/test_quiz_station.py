@@ -161,3 +161,26 @@ def test_add_choices_retries_then_fills_foundation_only(monkeypatch):
         f, c, s = idea["ladder"]
         assert f["choices"][f["answer"]] == "right one"
         assert "choices" not in c and "choices" not in s
+
+
+def test_hidden_tags_move_episodes_to_archive_channel(tmp_path):
+    root = tmp_path / "st"
+    root.mkdir()
+    (root / "station.yaml").write_text(
+        "title: T\ndescription: d\nauthor: me\n"
+        "base_url: https://example.github.io/podcast\nhidden_tags: [archive]\n"
+        "channels:\n  archive:\n    title: Early Archive\n    description: a\n"
+        "    tags: [archive]\n")
+    for slug, tags in (("old", ["archive"]), ("new", [])):
+        ep = root / "episodes" / slug
+        ep.mkdir(parents=True)
+        (ep / "audio.mp3").write_bytes(b"\0")
+        (ep / "episode.json").write_text(json.dumps({
+            "slug": slug, "title": slug, "summary": "S.", "tags": tags,
+            "date": "2026-12-04", "duration": 60, "bytes": 1}))
+    station.build(root)
+    titles = lambda f: [i.find("title").text for i in
+                        ET.parse(f).getroot().findall("channel/item")]
+    assert titles(root / "feed.xml") == ["new"]
+    assert titles(root / "archive" / "feed.xml") == ["old"]
+    assert (root / "episodes" / "old" / "index.html").exists()

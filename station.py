@@ -6,6 +6,9 @@ station.yaml and episodes/<slug>/{episode.json, audio.mp3, ...}.
 Optional `channels:` in station.yaml define themed sub-feeds at
 <base_url><name>/feed.xml holding the episodes tagged with any of the
 channel's tags; they reuse the station's episode pages and audio.
+`hidden_tags:` keeps episodes with those tags out of the main feed and
+index (e.g. an archive channel for superseded versions); their pages
+and audio stay where they were.
 
   station.py add STATION_DIR DRAFT_DIR --slug SLUG [--date ISO] [--tag T]
   station.py build STATION_DIR
@@ -380,9 +383,11 @@ def build(root):
         (ep["dir"] / "index.html").write_text(render_episode_page(cfg, ep))
     if not (root / "cover.png").exists():
         render_cover(cfg, root / "cover.png")
-    (root / "feed.xml").write_text(render_feed(dict(cfg, cover=versioned_cover(root)), eps))
+    hidden = set(cfg.get("hidden_tags", []))
+    main = [e for e in eps if not hidden & set(e.get("tags", []))]
+    (root / "feed.xml").write_text(render_feed(dict(cfg, cover=versioned_cover(root)), main))
     channels = list(cfg.get("channels", {}).items())
-    (root / "index.html").write_text(render_index(cfg, eps, channels))
+    (root / "index.html").write_text(render_index(cfg, main, channels))
     (root / ".nojekyll").write_text("")
     for name, _ in channels:
         ch = channel_config(dict(cfg, station_title=cfg["title"]), name)
