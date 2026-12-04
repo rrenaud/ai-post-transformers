@@ -12,10 +12,12 @@ channel's tags; they reuse the station's episode pages and audio.
 
 `add` copies a finished draft in (episode.mp3/.srt/.txt/.quiz.json and
 episode.meta.json with title/summary/duration) and rebuilds. `build`
-renders feed.xml, index.html, cover.png and each episode page from the
+renders feed.xml, index.html, cover.png (plus a content-hashed copy the
+feeds point at, so apps re-fetch changed art) and each episode page from the
 episode.json records, so the site is always reproducible from data.
 """
 import argparse
+import hashlib
 import html
 import json
 import re
@@ -113,8 +115,8 @@ def render_feed(cfg, eps):
   <lastBuildDate>{built}</lastBuildDate>
   <itunes:author>{escape(cfg["author"])}</itunes:author>
   <itunes:summary>{escape(cfg["description"])}</itunes:summary>
-  <itunes:image href="{escape(cfg["base_url"])}cover.png"/>
-  <image><url>{escape(cfg["base_url"])}cover.png</url><title>{escape(cfg["title"])}</title><link>{escape(cfg["base_url"])}</link></image>
+  <itunes:image href="{escape(cfg["base_url"])}{cfg["cover"]}"/>
+  <image><url>{escape(cfg["base_url"])}{cfg["cover"]}</url><title>{escape(cfg["title"])}</title><link>{escape(cfg["base_url"])}</link></image>
   <itunes:category text="Technology"/>
   <itunes:explicit>false</itunes:explicit>
   <itunes:type>episodic</itunes:type>
@@ -354,6 +356,21 @@ then paste <code>{html.escape(feed)}</code>
     return _page(cfg["title"], body, cfg["description"])
 
 
+def versioned_cover(out):
+    """Copy out/cover.png to out/cover-<hash>.png and return that name.
+
+    Podcast apps cache artwork by URL, so a changed cover only reaches them
+    under a new URL. Older versioned copies are removed."""
+    data = (out / "cover.png").read_bytes()
+    name = f"cover-{hashlib.sha256(data).hexdigest()[:10]}.png"
+    for old in out.glob("cover-*.png"):
+        if old.name != name:
+            old.unlink()
+    if not (out / name).exists():
+        (out / name).write_bytes(data)
+    return name
+
+
 def build(root):
     cfg = load_station(root)
     eps = load_episodes(root)
@@ -361,21 +378,21 @@ def build(root):
         qf = ep["dir"] / "quiz.json"
         ep["quiz"] = json.loads(qf.read_text()) if qf.exists() else None
         (ep["dir"] / "index.html").write_text(render_episode_page(cfg, ep))
-    (root / "feed.xml").write_text(render_feed(cfg, eps))
+    if not (root / "cover.png").exists():
+        render_cover(cfg, root / "cover.png")
+    (root / "feed.xml").write_text(render_feed(dict(cfg, cover=versioned_cover(root)), eps))
     channels = list(cfg.get("channels", {}).items())
     (root / "index.html").write_text(render_index(cfg, eps, channels))
     (root / ".nojekyll").write_text("")
-    if not (root / "cover.png").exists():
-        render_cover(cfg, root / "cover.png")
     for name, _ in channels:
         ch = channel_config(dict(cfg, station_title=cfg["title"]), name)
         ch_eps = [e for e in eps if ch["tags"] & set(e.get("tags", []))]
         out = root / name
         out.mkdir(exist_ok=True)
-        (out / "feed.xml").write_text(render_feed(ch, ch_eps))
-        (out / "index.html").write_text(render_index(ch, ch_eps))
         if not (out / "cover.png").exists():
             render_cover(ch, out / "cover.png")
+        (out / "feed.xml").write_text(render_feed(dict(ch, cover=versioned_cover(out)), ch_eps))
+        (out / "index.html").write_text(render_index(ch, ch_eps))
         print(f"[Station] channel {name}: {len(ch_eps)} episode(s)",
               file=sys.stderr)
     print(f"[Station] built {len(eps)} episode(s) -> {root}", file=sys.stderr)
