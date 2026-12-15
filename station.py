@@ -11,6 +11,8 @@ index (e.g. an archive channel for superseded versions); their pages
 and audio stay where they were.
 
   station.py add STATION_DIR DRAFT_DIR --slug SLUG [--date ISO] [--tag T]
+  (optional: episode.json "figures": [{"src": "x.png", "caption": "..."}], files in the
+  episode dir; shown on the episode page and inline in the feed notes)
   station.py build STATION_DIR
 
 `add` copies a finished draft in (episode.mp3/.srt/.txt/.quiz.json and
@@ -90,6 +92,9 @@ def render_feed(cfg, eps):
         notes_html = "<p>" + "</p><p>".join(
             _linkify(html.escape(p)).replace("\n", "<br>")
             for p in notes.split("\n\n")) + "</p>"
+        notes_html += "".join(  # podcast apps show these inline in the episode notes
+            f'<p><img src="{html.escape(_ep_url(cfg, ep, f["src"]))}" alt="{html.escape(f.get("caption", ""))}"><br>'
+            f'{html.escape(f.get("caption", ""))}</p>' for f in ep.get("figures", []))
         date = datetime.fromisoformat(ep["date"])
         if "T" not in ep["date"]:  # plain date: publish at noon
             date = date.replace(hour=12)
@@ -313,6 +318,11 @@ def _page(title, body, description=""):
 def render_episode_page(cfg, ep):
     quiz = ep.get("quiz")
     notes = html.escape(ep["summary"]).replace("\n\n", "</p><p>")
+    figures = "".join(
+        f'<figure><a href="{html.escape(f["src"])}"><img src="{html.escape(f["src"])}" '
+        f'alt="{html.escape(f.get("caption", ""))}" style="max-width:100%;height:auto"></a>'
+        f'<figcaption class="muted">{html.escape(f.get("caption", ""))}</figcaption></figure>'
+        for f in ep.get("figures", []))
     sources = "".join(f'<li><a href="{html.escape(s)}">{html.escape(s)}</a></li>'
                       for s in ep.get("sources", []))
     body = f"""<p><a href="../../">&larr; {html.escape(cfg["title"])}</a></p>
@@ -320,6 +330,7 @@ def render_episode_page(cfg, ep):
 <p class="muted">{ep["date"][:10]} &middot; {round(ep["duration"] / 60)} min</p>
 <audio controls preload="none" src="audio.mp3"></audio>
 <p>{notes}</p>
+{figures}
 {f"<h2>Sources</h2><ul>{sources}</ul>" if sources else ""}
 <p class="muted"><a href="transcript.txt">Transcript</a></p>"""
     if quiz:
